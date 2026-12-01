@@ -5,13 +5,14 @@
 //! short, user-readable strings; they never carry clip contents or key
 //! material (details go to stderr).
 
+use crate::core::settings::{apply_change, Settings, SettingsChange};
 use crate::models::ClipSummary;
 use crate::platform::ForceReport;
 use crate::shortcut::{QuitChoice, SettingsView};
 use crate::state::{now_unix_secs, AppState, StartupReport};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 #[cfg(test)]
 use ts_rs::TS;
 
@@ -145,6 +146,61 @@ pub async fn paste_clip(
     tauri::async_runtime::spawn_blocking(move || auto_paste_impl(&handle.state::<AppState>(), plain))
         .await
         .map_err(|e| failed("paste the item", e))
+}
+
+/// Settings as saved.
+#[tauri::command]
+pub fn get_settings(state: State<'_, AppState>) -> Settings {
+    lock(&state.settings).clone()
+}
+
+/// Validates and saves one change, then hands the new rules to the engine and
+/// the Backend. Nothing changes when validation or saving fails.
+#[tauri::command]
+pub fn update_settings(app: AppHandle, state: State<'_, AppState>, change: SettingsChange) -> Result<Settings, String> {
+    let next = update_settings_impl(&state, change, now_unix_secs())?;
+    settings_changed(&app, &next);
+    Ok(next)
+}
+
+/// Emitted with the saved Settings whenever they change outside the window.
+pub const SETTINGS_CHANGED: &str = "settings-changed";
+
+fn settings_changed(app: &AppHandle, next: &Settings) {
+    crate::tray::refresh(app);
+    let _ = app.emit(SETTINGS_CHANGED, next);
+}
+
+/// The tray's "Pause history".
+pub fn toggle_pause(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let paused = lock(&state.settings).paused;
+    match update_settings_impl(&state, SettingsChange::Paused(!paused), now_unix_secs()) {
+        Ok(next) => settings_changed(app, &next),
+        Err(e) => eprintln!("pause history: {e}"),
+    }
+}
+
+/// What the Backend can do; None when no Backend runs.
+#[tauri::command]
+pub fn capabilities(state: State<'_, AppState>) -> Option<crate::platform::Capabilities> {
+    lock(&state.backend).as_ref().map(|b| b.capabilities())
+}
+
+pub fn update_settings_impl(state: &AppState, change: SettingsChange, now: i64) -> Result<Settings, String> {
+    let next = crate::shortcut::with_settings_state(state, |s, _registrar, save| {
+        let next = apply_change(s, change)?;
+        save(&next).map_err(|e| failed("save the settings", e))?;
+        *s = next.clone();
+        Ok::<_, String>(next)
+    })?;
+    if let Some(backend) = lock(&state.backend).as_ref() {
+        backend.set_max_item_bytes(next.limits.max_item_bytes);
+    }
+    if let Some(engine) = lock(&state.engine).as_mut() {
+        engine.apply_settings(next.clone(), now).map_err(|e| failed("apply the new limits", e))?;
+    }
+    Ok(next)
 }
 
 #[tauri::command]

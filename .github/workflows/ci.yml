@@ -51,6 +51,9 @@ jobs:
       - name: Build frontend (tsc + vite)
         run: pnpm build
 
+      - name: Frontend unit tests (vitest)
+        run: pnpm test
+
       - name: Type-check Rust backend
         run: cargo check --manifest-path src-tauri/Cargo.toml
 

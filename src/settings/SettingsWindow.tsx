@@ -4,6 +4,7 @@ import { ipc } from "../lib/ipc";
 import type { SettingsView } from "../lib/types";
 import FirstRun from "./FirstRun";
 import QuitPrompt from "./QuitPrompt";
+import SettingsHome from "./SettingsHome";
 
 // The backend decides which view the window shows (first run, quit prompt)
 // and tells us with an event; on mount we ask in case we missed it.
@@ -29,6 +30,6 @@ export default function SettingsWindow() {
     case "quitPrompt":
       return <QuitPrompt />;
     case "home":
-      return <main className="p-4">Settings placeholder</main>;
+      return <SettingsHome />;
   }
 }

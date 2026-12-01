@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use base64::Engine;
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::core::clip::{content_hash, kind_of, text_preview, total_size, ClipEvent, Format};
+use crate::core::clip::{content_hash, full_text, kind_of, text_preview, total_size, ClipEvent, Format};
 use crate::core::rules::{to_evict, Limits, RetentionItem};
 use crate::models::{ClipKind, ClipSummary};
 
@@ -196,6 +196,14 @@ fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     Some((w, h))
 }
 
+/// What search matches: the whole text for text Clips, else the preview.
+fn search_text_of(kind: ClipKind, formats: &[Format], preview: &str) -> String {
+    match kind {
+        ClipKind::Text | ClipKind::RichText => full_text(formats).unwrap_or_default(),
+        ClipKind::Files | ClipKind::Image => preview.to_owned(),
+    }
+}
+
 fn preview_of(kind: ClipKind, formats: &[Format]) -> String {
     let data = |mime: &str| formats.iter().find(|f| f.mime == mime).map(|f| f.data.as_slice());
     match kind {
@@ -233,6 +241,56 @@ fn thumbnail_of(png: &[u8]) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
+/// `PRAGMA user_version` of the current schema. 0: search indexed only the
+/// preview (`clips_fts`); 1: `search_text` column indexed by `clips_search`.
+const SCHEMA_VERSION: i64 = 1;
+
+/// Brings any older database to `SCHEMA_VERSION` (a new one just gets the
+/// schema), in one transaction so a failure leaves the file as it was.
+fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let has_clips = conn
+        .query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'clips'", [], |_| Ok(()))
+        .optional()?
+        .is_some();
+    let tx = conn.transaction()?;
+    let from_v0 = has_clips && version < 1;
+    if from_v0 {
+        tx.execute_batch(
+            "ALTER TABLE clips ADD COLUMN search_text TEXT NOT NULL DEFAULT '';
+             DROP TRIGGER IF EXISTS clips_ai;
+             DROP TRIGGER IF EXISTS clips_ad;
+             DROP TRIGGER IF EXISTS clips_au;
+             DROP TABLE IF EXISTS clips_fts;",
+        )?;
+        fill_search_text(&tx)?;
+    }
+    tx.execute_batch(SCHEMA)?;
+    if from_v0 {
+        tx.execute("INSERT INTO clips_search(clips_search) VALUES ('rebuild')", [])?;
+    }
+    tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Sets `search_text` of every Clip from its stored Formats (v0 -> v1).
+fn fill_search_text(tx: &rusqlite::Transaction) -> Result<(), StoreError> {
+    let clips: Vec<(i64, String, String)> = tx
+        .prepare("SELECT id, kind, preview FROM clips")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut formats = tx.prepare("SELECT mime, data FROM formats WHERE clip_id = ?1")?;
+    let mut update = tx.prepare("UPDATE clips SET search_text = ?2 WHERE id = ?1")?;
+    for (id, kind, preview) in clips {
+        let f: Vec<Format> = formats
+            .query_map([id], |r| Ok(Format { mime: r.get(0)?, data: r.get(1)? }))?
+            .collect::<Result<_, _>>()?;
+        update.execute(params![id, search_text_of(parse_kind(&kind), &f, &preview)])?;
+    }
+    Ok(())
+}
+
 /// FTS5 MATCH expression: every word is a quoted prefix term, all must match.
 fn fts_query(query: &str) -> Option<String> {
     let terms: Vec<String> = query
@@ -259,7 +317,7 @@ impl HistoryStore {
         // recovery (move aside) can only ever happen with a key that pre-existed.
         let info = keys.key(!path.exists())?;
         let mut report = OpenReport { recovered_broken: None, key_in_file: info.from_file };
-        let conn = match open_keyed(path, &info.key) {
+        let mut conn = match open_keyed(path, &info.key) {
             Ok(c) => c,
             Err(e) if is_wrong_key_or_corrupt(&e) && path.exists() => {
                 report.recovered_broken = Some(move_aside(path, now)?);
@@ -268,7 +326,7 @@ impl HistoryStore {
             Err(e) => return Err(e),
         };
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-        conn.execute_batch(SCHEMA)?;
+        migrate(&mut conn)?;
         Ok((HistoryStore { conn }, report))
     }
 
@@ -300,6 +358,7 @@ impl HistoryStore {
             .filter(|_| kind == ClipKind::Image)
             .and_then(|f| thumbnail_of(&f.data));
         let preview = preview_of(kind, &e.formats);
+        let search_text = search_text_of(kind, &e.formats, &preview);
         let hash = content_hash(&e.formats);
         let size = i64::try_from(total_size(&e.formats)).unwrap_or(i64::MAX);
         let mut seen = std::collections::HashSet::new();
@@ -307,8 +366,9 @@ impl HistoryStore {
         let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT INTO clips (kind, hash, preview, thumbnail, source_app, pinned, \
-             created_at, last_used_at, size_bytes) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6, ?7)",
-            params![kind_str(kind), hash.as_slice(), preview, thumb, e.source_app, now, size],
+             created_at, last_used_at, size_bytes, search_text) \
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6, ?7, ?8)",
+            params![kind_str(kind), hash.as_slice(), preview, thumb, e.source_app, now, size, search_text],
         )?;
         let id = tx.last_insert_rowid();
         for f in unique {
@@ -333,7 +393,7 @@ impl HistoryStore {
             "SELECT id, kind, preview, thumbnail, pinned, created_at, source_app FROM clips {} \
              ORDER BY pinned DESC, last_used_at DESC, id DESC LIMIT ?2",
             if fts.is_some() {
-                "WHERE id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?1)"
+                "WHERE id IN (SELECT rowid FROM clips_search WHERE clips_search MATCH ?1)"
             } else {
                 "WHERE ?1 IS NULL"
             }
@@ -492,6 +552,40 @@ mod tests {
         s.set_pinned(a, true).unwrap();
         s.clear_unpinned().unwrap();
         assert_eq!(s.list(None, 10).unwrap().iter().map(|c| c.id).collect::<Vec<_>>(), [a]);
+    }
+
+    #[test]
+    fn search_finds_word_beyond_preview_length() {
+        let (_d, mut s) = store();
+        let long = format!("{} needle", "filler ".repeat(100));
+        let id = s.insert(&text(&long), 10).unwrap();
+        let hits: Vec<i64> = s.list(Some("needle"), 10).unwrap().iter().map(|c| c.id).collect();
+        assert_eq!(hits, [id]);
+    }
+
+    #[test]
+    fn database_from_before_full_text_search_is_searchable_after_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        let long = format!("{} needle", "filler ".repeat(100));
+        {
+            let old = open_keyed(&path, &[1; 32]).unwrap();
+            old.execute_batch(include_str!("testdata/schema_v0.sql")).unwrap();
+            old.execute(
+                "INSERT INTO clips (kind, hash, preview, source_app, pinned, created_at, last_used_at, size_bytes) \
+                 VALUES ('text', x'01', ?1, NULL, 0, 10, 10, 1)",
+                [&long[..200]],
+            )
+            .unwrap();
+            old.execute("INSERT INTO formats (clip_id, mime, data) VALUES (1, ?1, ?2)", params![TEXT, long.as_bytes()])
+                .unwrap();
+        }
+        let (mut s, _) = open_in(dir.path(), 1, 0);
+        let hits: Vec<i64> = s.list(Some("needle"), 10).unwrap().iter().map(|c| c.id).collect();
+        assert_eq!(hits, [1]);
+        let id = s.insert(&text("fresh copy"), 20).unwrap();
+        let hits: Vec<i64> = s.list(Some("fresh"), 10).unwrap().iter().map(|c| c.id).collect();
+        assert_eq!(hits, [id]);
     }
 
     #[test]

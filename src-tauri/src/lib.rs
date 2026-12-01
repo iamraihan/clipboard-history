@@ -96,8 +96,11 @@ fn install(app: &AppHandle, store: HistoryStore, opened: &OpenReport, dir: &std:
     let on_change = Box::new(move || {
         let _ = handle.emit(HISTORY_CHANGED, ());
     });
-    let engine = Engine::new(store, settings, on_change);
     let state = app.state::<AppState>();
+    if let Some(backend) = state.backend.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+        backend.set_max_item_bytes(settings.limits.max_item_bytes);
+    }
+    let engine = Engine::new(store, settings, on_change);
     *state.engine.lock().unwrap_or_else(|p| p.into_inner()) = Some(engine);
     set_report(app, |r| {
         r.key_in_file = opened.key_in_file;
@@ -248,6 +251,9 @@ pub fn run() {
             commands::startup_report,
             commands::hide_popup,
             commands::settings_view,
+            commands::get_settings,
+            commands::update_settings,
+            commands::capabilities,
             commands::first_run_choice,
             commands::hide_settings,
             commands::reset_shortcuts,

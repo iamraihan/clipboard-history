@@ -401,7 +401,7 @@ pub fn hide_settings(app: &AppHandle) {
 /// `settings` lock is not held while gsettings runs. `shortcut_op` is held
 /// throughout, so two operations never interleave. The copy is written back
 /// even on error: a failed Force may have recorded originals that Reset needs.
-fn with_settings_state<T>(
+pub(crate) fn with_settings_state<T>(
     state: &AppState,
     f: impl FnOnce(&mut Settings, Option<&dyn ShortcutRegistrar>, &dyn Fn(&Settings) -> io::Result<()>) -> T,
 ) -> T {

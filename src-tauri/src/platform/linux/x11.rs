@@ -25,6 +25,7 @@ use crate::core::clip::{ClipEvent, Format};
 use crate::core::rules::Limits;
 use crate::platform::{BackendError, Capabilities, ClipboardBackend};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
@@ -60,6 +61,8 @@ pub struct X11Backend {
     session: Mutex<Option<Session>>,
     commands: Mutex<Option<Sender<Command>>>,
     waker: Waker,
+    /// The user's per-Clip size limit, shared with the worker thread.
+    max_item_bytes: Arc<AtomicU64>,
 }
 
 impl X11Backend {
@@ -73,6 +76,7 @@ impl X11Backend {
             session: Mutex::new(Some(session)),
             commands: Mutex::new(None),
             waker: Arc::default(),
+            max_item_bytes: Arc::new(AtomicU64::new(Limits::default().max_item_bytes)),
         })
     }
 
@@ -133,6 +137,7 @@ impl ClipboardBackend for X11Backend {
             tx,
             commands: cmd_rx,
             waker: self.waker.clone(),
+            max_item_bytes: self.max_item_bytes.clone(),
         };
         std::thread::Builder::new()
             .name("x11-clipboard".into())
@@ -154,10 +159,14 @@ impl ClipboardBackend for X11Backend {
     fn capabilities(&self) -> Capabilities {
         self.caps.clone()
     }
+
+    fn set_max_item_bytes(&self, bytes: u64) {
+        self.max_item_bytes.store(bytes, Ordering::Relaxed);
+    }
 }
 
-fn max_target_bytes() -> usize {
-    usize::try_from(Limits::default().max_item_bytes).unwrap_or(usize::MAX) + TARGET_MARGIN
+fn max_target_bytes(max_item_bytes: u64) -> usize {
+    usize::try_from(max_item_bytes).unwrap_or(usize::MAX).saturating_add(TARGET_MARGIN)
 }
 
 struct Worker {
@@ -166,6 +175,7 @@ struct Worker {
     tx: Sender<ClipEvent>,
     commands: Receiver<Command>,
     waker: Waker,
+    max_item_bytes: Arc<AtomicU64>,
 }
 
 /// Why `pump` returned without losing the connection.
@@ -275,7 +285,7 @@ impl Worker {
         if s.selection_owner()? == s.win {
             return Ok(true);
         }
-        let Some(mut event) = read_clipboard(s, owner, time)? else {
+        let Some(mut event) = read_clipboard(s, owner, time, max_target_bytes(self.max_item_bytes.load(Ordering::Relaxed)))? else {
             return Ok(true);
         };
         if self.source_app {
@@ -291,9 +301,9 @@ fn read_clipboard(
     s: &mut Session,
     owner: Window,
     time: Timestamp,
+    limit: usize,
 ) -> Result<Option<ClipEvent>, Lost> {
     let a = s.atoms;
-    let limit = max_target_bytes();
     let targets: Vec<Atom> = match s.fetch(a.TARGETS, time, limit)? {
         Fetch::Data(d) => d
             // 32-bit atoms; `chunks` + `try_from` instead of `as_chunks`
@@ -528,6 +538,16 @@ mod tests {
         let offers: &[(&str, &[u8])] = &[("image/png", &png), ("UTF8_STRING", b"caption")];
         let _o = Owner::copy(&x.display, offers, Mode::Serve);
         assert_eq!(next(&rx).formats, vec![fmt(TEXT, b"caption")]);
+    }
+
+    #[test]
+    fn raised_size_limit_keeps_target_over_default_cap() {
+        let x = PrivateX::start();
+        let (b, rx) = watching(&x);
+        b.set_max_item_bytes(20 * 1024 * 1024);
+        let png = fake_png(11 * 1024 * 1024);
+        let _o = Owner::copy(&x.display, &[("image/png", &png)], Mode::Serve);
+        assert_eq!(next(&rx).formats, vec![fmt("image/png", &png)]);
     }
 
     #[test]
