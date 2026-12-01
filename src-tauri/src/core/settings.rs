@@ -55,6 +55,56 @@ impl Default for Settings {
     }
 }
 
+/// One change the Settings window asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+#[cfg_attr(test, derive(TS), ts(export))]
+pub enum SettingsChange {
+    Paused(bool),
+    AutoPaste(bool),
+    ExcludedApps(Vec<String>),
+    Limits(Limits),
+}
+
+/// `s` with `change` applied, or why the change is refused.
+pub fn apply_change(s: &Settings, change: SettingsChange) -> Result<Settings, String> {
+    let mut next = s.clone();
+    match change {
+        SettingsChange::Paused(v) => next.paused = v,
+        SettingsChange::AutoPaste(v) => next.auto_paste = v,
+        SettingsChange::ExcludedApps(apps) => next.excluded_apps = normalize_apps(apps),
+        SettingsChange::Limits(l) => next.limits = check_limits(l)?,
+    }
+    Ok(next)
+}
+
+/// Allowed range of each limit the user can set.
+pub const MAX_ITEMS: std::ops::RangeInclusive<u32> = 1..=10_000;
+pub const MAX_AGE_DAYS: std::ops::RangeInclusive<u32> = 1..=3_650;
+pub const MAX_ITEM_BYTES: std::ops::RangeInclusive<u64> = 64 * 1024..=100 * 1024 * 1024;
+
+fn check_limits(l: Limits) -> Result<Limits, String> {
+    if !MAX_ITEMS.contains(&l.max_items) {
+        return Err(format!("Keep between {} and {} items", MAX_ITEMS.start(), MAX_ITEMS.end()));
+    }
+    if l.max_age_days.is_some_and(|d| !MAX_AGE_DAYS.contains(&d)) {
+        return Err(format!("Keep items between {} and {} days", MAX_AGE_DAYS.start(), MAX_AGE_DAYS.end()));
+    }
+    if !MAX_ITEM_BYTES.contains(&l.max_item_bytes) {
+        return Err("The size limit must be between 64 KB and 100 MB".into());
+    }
+    Ok(l)
+}
+
+/// Trimmed, without empty names, first spelling kept for case-insensitive repeats.
+fn normalize_apps(apps: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    apps.into_iter()
+        .map(|a| a.trim().to_owned())
+        .filter(|a| !a.is_empty() && seen.insert(a.to_lowercase()))
+        .collect()
+}
+
 /// Decode one field; a missing key or a wrong type gives `default`.
 fn field<T: DeserializeOwned>(map: &Map<String, Value>, key: &str, default: T) -> T {
     match map.get(key) {
@@ -201,5 +251,36 @@ mod tests {
         assert!(!p.with_extension("tmp").exists());
         assert_eq!(load(&p), s);
         std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn excluded_apps_are_trimmed_and_deduplicated() {
+        let change = SettingsChange::ExcludedApps(vec![
+            " KeePassXC ".into(),
+            "".into(),
+            "keepassxc".into(),
+            "Bitwarden".into(),
+        ]);
+        let s = apply_change(&Settings::default(), change).unwrap();
+        assert_eq!(s.excluded_apps, ["KeePassXC", "Bitwarden"]);
+    }
+
+    #[test]
+    fn limits_outside_their_range_are_refused() {
+        let d = Limits::default();
+        let bad = [
+            Limits { max_items: 0, ..d.clone() },
+            Limits { max_items: 10_001, ..d.clone() },
+            Limits { max_age_days: Some(0), ..d.clone() },
+            Limits { max_age_days: Some(3_651), ..d.clone() },
+            Limits { max_item_bytes: 64 * 1024 - 1, ..d.clone() },
+            Limits { max_item_bytes: 100 * 1024 * 1024 + 1, ..d.clone() },
+        ];
+        for l in bad {
+            assert!(apply_change(&Settings::default(), SettingsChange::Limits(l.clone())).is_err(), "{l:?}");
+        }
+        let ok = Limits { max_items: 10_000, max_age_days: Some(3_650), max_item_bytes: 100 * 1024 * 1024 };
+        let s = apply_change(&Settings::default(), SettingsChange::Limits(ok.clone())).unwrap();
+        assert_eq!(s.limits, ok);
     }
 }

@@ -75,12 +75,17 @@ fn strip_tags(html: &str) -> String {
 
 /// Plain text (or tag-stripped HTML), whitespace collapsed, first 200 chars.
 pub fn text_preview(formats: &[Format]) -> Option<String> {
+    Some(full_text(formats)?.chars().take(PREVIEW_CHARS).collect())
+}
+
+/// The whole text of the Clip (plain text, else HTML without tags), with
+/// whitespace collapsed. Search indexes this, not the shorter preview.
+pub fn full_text(formats: &[Format]) -> Option<String> {
     let raw = match find(formats, MIME_TEXT) {
         Some(f) => String::from_utf8_lossy(&f.data).into_owned(),
         None => strip_tags(&String::from_utf8_lossy(&find(formats, MIME_HTML)?.data)),
     };
-    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    Some(collapsed.chars().take(PREVIEW_CHARS).collect())
+    Some(raw.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 #[cfg(test)]

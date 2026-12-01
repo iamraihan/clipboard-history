@@ -71,6 +71,16 @@ impl Engine {
         Ok(decision)
     }
 
+    /// Replaces the rules the engine applies; new limits trigger Retention at once.
+    pub fn apply_settings(&mut self, settings: Settings, now: i64) -> Result<(), StoreError> {
+        self.settings = settings;
+        let evicted = self.store.apply_retention(&self.settings.limits, now)?;
+        if evicted > 0 {
+            (self.on_change)();
+        }
+        Ok(())
+    }
+
     /// Popup list: pinned first, then newest. Shows `max_items` unpinned Clips
     /// plus every pinned one.
     pub fn list(&self, query: Option<&str>) -> Result<Vec<ClipSummary>, StoreError> {
@@ -241,5 +251,19 @@ mod tests {
             e.handle_event(ev(vec![text(s)]), i as i64 + 1).unwrap();
         }
         assert_eq!(e.store.list(None, 10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn lowering_max_items_evicts_at_once_and_notifies() {
+        let (mut e, n, _d) = engine(Settings::default());
+        for (i, s) in ["a", "b", "c"].iter().enumerate() {
+            e.handle_event(ev(vec![text(s)]), i as i64 + 1).unwrap();
+        }
+        let before = n.load(Ordering::SeqCst);
+        let limits = Limits { max_items: 1, ..Limits::default() };
+        e.apply_settings(Settings { limits, ..Settings::default() }, 10).unwrap();
+        let left: Vec<String> = e.list(None).unwrap().into_iter().map(|c| c.preview).collect();
+        assert_eq!(left, ["c"]);
+        assert_eq!(n.load(Ordering::SeqCst), before + 1);
     }
 }

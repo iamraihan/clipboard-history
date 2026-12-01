@@ -9,7 +9,17 @@ const DIALOG_WIDTH = 460;
  * resized to the content, so an error or a long list never pushes the
  * buttons out of view.
  */
-export function Dialog({ title, children, actions }: { title: string; children?: ReactNode; actions: ReactNode }) {
+export function Dialog({
+  title,
+  children,
+  actions,
+  role = "alertdialog",
+}: {
+  title: string;
+  children?: ReactNode;
+  actions: ReactNode;
+  role?: "alertdialog" | "dialog" | undefined;
+}) {
   const ref = useRef<HTMLElement>(null);
 
   useLayoutEffect(() => {
@@ -27,7 +37,7 @@ export function Dialog({ title, children, actions }: { title: string; children?:
   }, []);
 
   return (
-    <main ref={ref} role="alertdialog" aria-labelledby="dialog-title" className="flex flex-col p-6">
+    <main ref={ref} role={role} aria-labelledby="dialog-title" className="flex flex-col p-6">
       <h1 id="dialog-title" className="text-[15px] font-semibold text-balance text-fg">
         {title}
       </h1>

@@ -2,14 +2,14 @@
 //!
 //! Menu: the update line (while a newer release exists or installs), "Open clipboard history (<shortcut>)", "Use Super+V…" (GNOME, only while no shortcut
 //! is set), "Reset shortcuts to default", "Start at login" (a check item), the update line when there is no
-//! newer release ("Check for updates", "Up to date…"), "Quit". The
+//! newer release ("Check for updates", "Up to date…"), "Pause history" (a check item), "Settings…", "Quit". The
 //! tooltip carries the shortcut and startup problems. Tauri ignores tooltips on
 //! Linux, so when there is a problem the menu starts with it as disabled lines.
 
 use crate::shortcut;
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 const TRAY_ID: &str = "main";
 const OPEN: &str = "open";
@@ -18,6 +18,8 @@ const RESET: &str = "reset";
 const QUIT: &str = "quit";
 const UPDATE: &str = "update";
 const START_AT_LOGIN: &str = "start-at-login";
+const PAUSE: &str = "pause";
+const SETTINGS: &str = "settings";
 
 fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let text = shortcut::current_tooltip(app);
@@ -44,6 +46,9 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     if !update.top {
         items.push(Box::new(MenuItem::with_id(app, UPDATE, &update.label, update.enabled, None::<&str>)?));
     }
+    let paused = crate::state::lock(&app.state::<crate::state::AppState>().settings).paused;
+    items.push(Box::new(CheckMenuItem::with_id(app, PAUSE, "Pause history", true, paused, None::<&str>)?));
+    items.push(Box::new(MenuItem::with_id(app, SETTINGS, "Settings\u{2026}", true, None::<&str>)?));
     items.push(Box::new(MenuItem::with_id(app, QUIT, "Quit", true, None::<&str>)?));
     let refs: Vec<&dyn IsMenuItem<tauri::Wry>> = items.iter().map(|i| i.as_ref()).collect();
     Menu::with_items(app, &refs)
@@ -68,6 +73,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             QUIT => shortcut::request_quit(app),
             UPDATE => crate::updater::on_click(app),
             START_AT_LOGIN => crate::autostart::toggle(app),
+            PAUSE => crate::commands::toggle_pause(app),
+            SETTINGS => shortcut::show_settings(app, shortcut::SettingsView::Home),
             _ => {}
         });
     if let Some(icon) = app.default_window_icon() {

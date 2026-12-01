@@ -46,6 +46,9 @@ pub trait ClipboardBackend: Send + Sync {
     fn watch(&self, tx: Sender<ClipEvent>) -> Result<(), BackendError>;
     fn write(&self, formats: &[Format]) -> Result<(), BackendError>;
     fn capabilities(&self) -> Capabilities;
+    /// The user's per-Clip size limit, so the Backend stops reading a Format
+    /// that could never be saved. Takes effect from the next ClipEvent.
+    fn set_max_item_bytes(&self, _bytes: u64) {}
 }
 
 pub trait Paster: Send + Sync {

@@ -8,6 +8,7 @@ export type { ClipSummary } from "./bindings/ClipSummary";
 export type { Capabilities } from "./bindings/Capabilities";
 export type { Limits } from "./bindings/Limits";
 export type { Settings } from "./bindings/Settings";
+export type { SettingsChange } from "./bindings/SettingsChange";
 export type { SavedBinding } from "./bindings/SavedBinding";
 export type { StartupReport } from "./bindings/StartupReport";
 export type { PasteOutcome } from "./bindings/PasteOutcome";

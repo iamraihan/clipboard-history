@@ -7,7 +7,17 @@
  * types come from the generated bindings.
  */
 import { invoke } from "@tauri-apps/api/core";
-import type { ClipSummary, ForceReport, PasteOutcome, QuitChoice, SettingsView, StartupReport } from "./types";
+import type {
+  Capabilities,
+  ClipSummary,
+  ForceReport,
+  PasteOutcome,
+  QuitChoice,
+  Settings,
+  SettingsChange,
+  SettingsView,
+  StartupReport,
+} from "./types";
 
 type NoArgs = Record<string, never>;
 
@@ -20,6 +30,11 @@ interface Commands {
   startup_report: [NoArgs, StartupReport];
   hide_popup: [NoArgs, void];
   settings_view: [NoArgs, SettingsView];
+  get_settings: [NoArgs, Settings];
+  /** Validates and saves one change; rejects with a readable reason. */
+  update_settings: [{ change: SettingsChange }, Settings];
+  /** null when no Backend runs. */
+  capabilities: [NoArgs, Capabilities | null];
   /** Yes returns what else lost Super+V (readable names; GNOME's notification list is left out), or null when there is nothing to tell; No returns null. */
   first_run_choice: [{ useSuperV: boolean }, ForceReport | null];
   hide_settings: [NoArgs, void];
@@ -40,6 +55,9 @@ export const ipc = {
   startupReport: () => call("startup_report", {}),
   hidePopup: () => call("hide_popup", {}),
   settingsView: () => call("settings_view", {}),
+  getSettings: () => call("get_settings", {}),
+  updateSettings: (change: SettingsChange) => call("update_settings", { change }),
+  capabilities: () => call("capabilities", {}),
   firstRunChoice: (useSuperV: boolean) => call("first_run_choice", { useSuperV }),
   hideSettings: () => call("hide_settings", {}),
   resetShortcuts: () => call("reset_shortcuts", {}),
